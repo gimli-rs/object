@@ -218,7 +218,7 @@ impl<'data> ImportThunkList<'data> {
             self.null = true;
             return Err(Error("Missing PE null import thunk"));
         };
-        if thunk.address() == 0 {
+        if thunk.raw() == 0 {
             self.null = true;
             Ok(None)
         } else {
@@ -664,5 +664,54 @@ where
 
     fn next(&mut self) -> Option<Self::Item> {
         self.next().transpose()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::endian::{U32, U64};
+    use crate::pod::bytes_of_slice;
+
+    #[test]
+    fn import_thunk_list_pe32_ordinal_zero() {
+        let thunks_data = [
+            pe::ImageThunkData32(U32::new(LE, pe::IMAGE_ORDINAL_FLAG32)),
+            pe::ImageThunkData32(U32::new(LE, pe::IMAGE_ORDINAL_FLAG32 | 1)),
+            pe::ImageThunkData32(U32::new(LE, 0)),
+        ];
+        let table = ImportTable::new(bytes_of_slice(&thunks_data), 0x1000, 0x1000);
+        let mut thunks = table.thunks(0x1000).unwrap();
+
+        let first = thunks.next::<pe::ImageNtHeaders32>().unwrap().unwrap();
+        assert!(first.is_ordinal());
+        assert_eq!(first.ordinal(), 0);
+
+        let second = thunks.next::<pe::ImageNtHeaders32>().unwrap().unwrap();
+        assert!(second.is_ordinal());
+        assert_eq!(second.ordinal(), 1);
+
+        assert!(thunks.next::<pe::ImageNtHeaders32>().unwrap().is_none());
+    }
+
+    #[test]
+    fn import_thunk_list_pe64_ordinal_zero() {
+        let thunks_data = [
+            pe::ImageThunkData64(U64::new(LE, pe::IMAGE_ORDINAL_FLAG64)),
+            pe::ImageThunkData64(U64::new(LE, pe::IMAGE_ORDINAL_FLAG64 | 2)),
+            pe::ImageThunkData64(U64::new(LE, 0)),
+        ];
+        let table = ImportTable::new(bytes_of_slice(&thunks_data), 0x1000, 0x1000);
+        let mut thunks = table.thunks(0x1000).unwrap();
+
+        let first = thunks.next::<pe::ImageNtHeaders64>().unwrap().unwrap();
+        assert!(first.is_ordinal());
+        assert_eq!(first.ordinal(), 0);
+
+        let second = thunks.next::<pe::ImageNtHeaders64>().unwrap().unwrap();
+        assert!(second.is_ordinal());
+        assert_eq!(second.ordinal(), 2);
+
+        assert!(thunks.next::<pe::ImageNtHeaders64>().unwrap().is_none());
     }
 }
