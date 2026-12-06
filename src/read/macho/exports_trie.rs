@@ -179,6 +179,9 @@ impl<'data> NodeIterator<'data> {
     fn parse_node(&mut self) -> Result<Option<Option<ExportSymbol<'data>>>> {
         if self.first {
             self.first = false;
+            if self.data.is_empty() {
+                return Ok(None);
+            }
             // The root node is at offset 0.
             return Ok(Some(self.push_node(0)?));
         }
@@ -316,6 +319,22 @@ mod tests {
         };
 
         assert!(exports.next().unwrap().is_none());
+    }
+
+    #[test]
+    fn empty_trie() {
+        let mut exports = ExportsTrieIterator::new(&[]);
+        assert!(exports.next().unwrap().is_none());
+        assert!(exports.next().unwrap().is_none());
+    }
+
+    #[test]
+    fn truncated_root() {
+        for data in [&[0x00][..], &[0x80][..], &[0x01][..]] {
+            let mut exports = ExportsTrieIterator::new(data);
+            assert!(exports.next().is_err());
+            assert!(exports.next().unwrap().is_none());
+        }
     }
 
     #[test]
