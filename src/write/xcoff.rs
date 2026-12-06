@@ -452,7 +452,9 @@ impl<'a> Object<'a> {
         for (index, section) in self.sections.iter().enumerate() {
             if !section.relocations.is_empty() {
                 debug_assert_eq!(section_offsets[index].reloc_offset, buffer.count());
+                let address = section_offsets[index].address;
                 for reloc in &section.relocations {
+                    let r_vaddr = address + reloc.offset;
                     let (r_rtype, r_rsize) =
                         if let RelocationFlags::Xcoff { r_rtype, r_rsize } = reloc.flags {
                             (r_rtype, r_rsize)
@@ -461,7 +463,7 @@ impl<'a> Object<'a> {
                         };
                     if is_64 {
                         let xcoff_rel = xcoff::Rel64 {
-                            r_vaddr: reloc.offset.into(),
+                            r_vaddr: r_vaddr.into(),
                             r_symndx: (symbol_offsets[reloc.symbol.0].index as u32).into(),
                             r_rsize,
                             r_rtype,
@@ -469,7 +471,7 @@ impl<'a> Object<'a> {
                         buffer.write_pod(&xcoff_rel);
                     } else {
                         let xcoff_rel = xcoff::Rel32 {
-                            r_vaddr: (reloc.offset as u32).into(),
+                            r_vaddr: (r_vaddr as u32).into(),
                             r_symndx: (symbol_offsets[reloc.symbol.0].index as u32).into(),
                             r_rsize,
                             r_rtype,

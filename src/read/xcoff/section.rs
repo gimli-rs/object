@@ -201,6 +201,7 @@ where
         let rel = self.xcoff_relocations().unwrap_or(&[]);
         XcoffRelocationIterator {
             file: self.file,
+            section_address: self.section.s_paddr().into(),
             relocations: rel.iter(),
         }
     }
