@@ -11,6 +11,7 @@ struct SectionOffsets {
     address: u64,
     data_offset: u64,
     reloc_offset: u64,
+    s_flags: xcoff::SectionFlags,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -31,16 +32,14 @@ impl<'a> Object<'a> {
         section: StandardSection,
     ) -> (&'static [u8], &'static [u8], SectionKind, SectionFlags) {
         match section {
-            StandardSection::Text => (&[], &b".text"[..], SectionKind::Text, SectionFlags::None),
-            StandardSection::Data => (&[], &b".data"[..], SectionKind::Data, SectionFlags::None),
-            StandardSection::ReadOnlyData
-            | StandardSection::ReadOnlyDataWithRel
-            | StandardSection::ReadOnlyString => (
-                &[],
-                &b".rdata"[..],
-                SectionKind::ReadOnlyData,
-                SectionFlags::None,
-            ),
+            StandardSection::Text
+            | StandardSection::ReadOnlyData
+            | StandardSection::ReadOnlyString => {
+                (&[], &b".text"[..], SectionKind::Text, SectionFlags::None)
+            }
+            StandardSection::Data | StandardSection::ReadOnlyDataWithRel => {
+                (&[], &b".data"[..], SectionKind::Data, SectionFlags::None)
+            }
             StandardSection::UninitializedData => (
                 &[],
                 &b".bss"[..],
@@ -71,11 +70,10 @@ impl<'a> Object<'a> {
 
     pub(crate) fn xcoff_section_flags(&self, section: &Section<'_>) -> SectionFlags {
         let s_flags = match section.kind {
-            SectionKind::Text
-            | SectionKind::ReadOnlyData
-            | SectionKind::ReadOnlyString
-            | SectionKind::ReadOnlyDataWithRel => xcoff::STYP_TEXT,
-            SectionKind::Data => xcoff::STYP_DATA,
+            SectionKind::Text | SectionKind::ReadOnlyData | SectionKind::ReadOnlyString => {
+                xcoff::STYP_TEXT
+            }
+            SectionKind::Data | SectionKind::ReadOnlyDataWithRel => xcoff::STYP_DATA,
             SectionKind::UninitializedData => xcoff::STYP_BSS,
             SectionKind::Tls => xcoff::STYP_TDATA,
             SectionKind::UninitializedTls => xcoff::STYP_TBSS,
@@ -132,7 +130,10 @@ impl<'a> Object<'a> {
                 SymbolKind::Data => {
                     if section_kind == SectionKind::UninitializedData {
                         (xcoff::XTY_CM, xcoff::XMC_BS)
-                    } else if section_kind == SectionKind::ReadOnlyData {
+                    } else if section_kind == SectionKind::Text
+                        || section_kind == SectionKind::ReadOnlyData
+                        || section_kind == SectionKind::ReadOnlyString
+                    {
                         (xcoff::XTY_SD, xcoff::XMC_RO)
                     } else {
                         (xcoff::XTY_SD, xcoff::XMC_RW)
@@ -238,29 +239,44 @@ impl<'a> Object<'a> {
         // Calculate offsets and build strtab.
         let mut offset = 0;
         let mut strtab = StringTable::default();
-        // We place the shared address 0 immediately after the section header table.
-        let mut address = 0;
 
         // XCOFF file header.
         offset += hdr_size;
         // Section headers.
         offset += self.sections.len() as u64 * sechdr_size;
 
-        // Calculate size of section data.
         let mut section_offsets = vec![SectionOffsets::default(); self.sections.len()];
         for (index, section) in self.sections.iter().enumerate() {
-            let sectype = section.kind;
-            // Section address should be 0 for all sections except the .text, .data, and .bss sections.
-            if sectype == SectionKind::Data
-                || sectype == SectionKind::Text
-                || sectype == SectionKind::UninitializedData
-            {
-                section_offsets[index].address = address;
-                address += section.size;
-                address = align(address, 4);
-            } else {
-                section_offsets[index].address = 0;
+            let SectionFlags::Xcoff { s_flags } = self.section_flags(section) else {
+                return Err(Error(format!(
+                    "unimplemented section `{}` kind {:?}",
+                    section.name().unwrap_or(""),
+                    section.kind
+                )));
+            };
+            section_offsets[index].s_flags = s_flags;
+        }
+
+        // Calculate section addresses.
+        let address_spaces: [&[xcoff::SectionType]; 2] = [
+            &[xcoff::STYP_TEXT, xcoff::STYP_DATA, xcoff::STYP_BSS],
+            &[xcoff::STYP_TDATA, xcoff::STYP_TBSS],
+        ];
+        for typs in address_spaces {
+            let mut address = 0;
+            for typ in typs {
+                for (index, section) in self.sections.iter().enumerate() {
+                    if section_offsets[index].s_flags.typ() == *typ {
+                        address = align(address, section.align.max(4));
+                        section_offsets[index].address = address;
+                        address += section.size;
+                    }
+                }
             }
+        }
+
+        // Calculate size of section data.
+        for (index, section) in self.sections.iter().enumerate() {
             let len = section.data.len() as u64;
             if len != 0 {
                 // Set the default section alignment as 4.
@@ -394,13 +410,6 @@ impl<'a> Object<'a> {
                     ))
                 })?
                 .copy_from_slice(&section.name);
-            let SectionFlags::Xcoff { s_flags } = self.section_flags(section) else {
-                return Err(Error(format!(
-                    "unimplemented section `{}` kind {:?}",
-                    section.name().unwrap_or(""),
-                    section.kind
-                )));
-            };
             if is_64 {
                 let section_header = xcoff::SectionHeader64 {
                     s_name: sectname,
@@ -413,7 +422,7 @@ impl<'a> Object<'a> {
                     s_lnnoptr: 0.into(),
                     s_nreloc: (section.relocations.len() as u32).into(),
                     s_nlnno: 0.into(),
-                    s_flags: s_flags.into(),
+                    s_flags: section_offsets[index].s_flags.into(),
                     s_reserve: 0.into(),
                 };
                 buffer.write_pod(&section_header);
@@ -432,7 +441,7 @@ impl<'a> Object<'a> {
                     // the actual count of relocation entries in the s_paddr field.
                     s_nreloc: (section.relocations.len() as u16).into(),
                     s_nlnno: 0.into(),
-                    s_flags: s_flags.into(),
+                    s_flags: section_offsets[index].s_flags.into(),
                 };
                 buffer.write_pod(&section_header);
             }
