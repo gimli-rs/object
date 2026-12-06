@@ -27,6 +27,7 @@ where
 {
     #[allow(unused)]
     pub(super) file: &'file XcoffFile<'data, Xcoff, R>,
+    pub(super) section_address: u64,
     pub(super) relocations:
         slice::Iter<'data, <<Xcoff as FileHeader>::SectionHeader as SectionHeader>::Rel>,
 }
@@ -58,7 +59,10 @@ where
             let size = (r_rsize & 0x3F) + 1;
             let target = RelocationTarget::Symbol(relocation.symbol());
             (
-                relocation.r_vaddr().into(),
+                relocation
+                    .r_vaddr()
+                    .into()
+                    .wrapping_sub(self.section_address),
                 Relocation {
                     kind,
                     encoding,
