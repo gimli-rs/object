@@ -683,6 +683,68 @@ fn xcoff_powerpc() {
             )
             .unwrap();
 
+        // Read-only data shares the `.text` section.
+        let rodata = object.section_id(write::StandardSection::ReadOnlyData);
+        assert_eq!(rodata, text);
+        let rodata1_offset = object.append_section_data(rodata, &[2; 8], 4);
+        assert_eq!(rodata1_offset, 64);
+        object.add_symbol(write::Symbol {
+            name: b"rodata1".to_vec(),
+            value: rodata1_offset,
+            size: 8,
+            kind: SymbolKind::Data,
+            scope: SymbolScope::Linkage,
+            weak: false,
+            section: write::SymbolSection::Section(rodata),
+            flags: SymbolFlags::None,
+        });
+
+        // `.data` is placed after `.text`.
+        let data = object.section_id(write::StandardSection::Data);
+        object.append_section_data(data, &[3; 8], 8);
+        let data1_offset = object.append_section_data(data, &[3; 8], 8);
+        assert_eq!(data1_offset, 8);
+        object.add_symbol(write::Symbol {
+            name: b"data1".to_vec(),
+            value: data1_offset,
+            size: 8,
+            kind: SymbolKind::Data,
+            scope: SymbolScope::Linkage,
+            weak: false,
+            section: write::SymbolSection::Section(data),
+            flags: SymbolFlags::None,
+        });
+        object
+            .add_relocation(
+                data,
+                write::Relocation {
+                    offset: 4,
+                    symbol: func1_symbol,
+                    addend: 0,
+                    flags: RelocationFlags::Generic {
+                        kind: RelocationKind::Absolute,
+                        encoding: RelocationEncoding::Generic,
+                        size: 32,
+                    },
+                },
+            )
+            .unwrap();
+
+        // `.bss` is placed after `.data`.
+        let bss = object.section_id(write::StandardSection::UninitializedData);
+        let bss1_offset = object.append_section_bss(bss, 8, 4);
+        assert_eq!(bss1_offset, 0);
+        object.add_symbol(write::Symbol {
+            name: b"bss1".to_vec(),
+            value: bss1_offset,
+            size: 8,
+            kind: SymbolKind::Data,
+            scope: SymbolScope::Linkage,
+            weak: false,
+            section: write::SymbolSection::Section(bss),
+            flags: SymbolFlags::None,
+        });
+
         let bytes = object.write().unwrap();
         let object = read::File::parse(&*bytes).unwrap();
         assert_eq!(object.format(), BinaryFormat::Xcoff);
@@ -697,9 +759,29 @@ fn xcoff_powerpc() {
         assert_eq!(text.name(), Ok(".text"));
         assert_eq!(text.kind(), SectionKind::Text);
         assert_eq!(text.address(), 0);
-        assert_eq!(text.size(), 62);
+        assert_eq!(text.size(), 72);
         assert_eq!(&text.data().unwrap()[..30], &[1; 30]);
         assert_eq!(&text.data().unwrap()[32..62], &[1; 30]);
+        assert_eq!(&text.data().unwrap()[64..72], &[2; 8]);
+
+        let data = sections.next().unwrap();
+        println!("{:?}", data);
+        let data_index = data.index().0;
+        assert_eq!(data.name(), Ok(".data"));
+        assert_eq!(data.kind(), SectionKind::Data);
+        assert_eq!(data.address(), 72);
+        assert_eq!(data.size(), 16);
+        assert_eq!(data.data(), Ok(&[3; 16][..]));
+
+        let bss = sections.next().unwrap();
+        println!("{:?}", bss);
+        let bss_index = bss.index().0;
+        assert_eq!(bss.name(), Ok(".bss"));
+        assert_eq!(bss.kind(), SectionKind::UninitializedData);
+        assert_eq!(bss.address(), 88);
+        assert_eq!(bss.size(), 8);
+
+        assert!(sections.next().is_none());
 
         let mut symbols = object.symbols();
 
@@ -723,6 +805,62 @@ fn xcoff_powerpc() {
         assert_eq!(symbol.scope(), SymbolScope::Linkage);
         assert!(!symbol.is_weak());
         assert!(!symbol.is_undefined());
+
+        symbol = symbols.next().unwrap();
+        println!("{:?}", symbol);
+        assert_eq!(symbol.name(), Ok("rodata1"));
+        assert_eq!(symbol.address(), rodata1_offset);
+        assert_eq!(symbol.kind(), SymbolKind::Data);
+        assert_eq!(symbol.section_index(), Some(SectionIndex(text_index)));
+        assert_eq!(symbol.scope(), SymbolScope::Linkage);
+        assert!(!symbol.is_undefined());
+        let SymbolFlags::Xcoff { x_smclas, .. } = symbol.flags() else {
+            panic!("unexpected symbol flags {:?}", symbol.flags());
+        };
+        assert_eq!(x_smclas, object::xcoff::XMC_RO);
+
+        symbol = symbols.next().unwrap();
+        println!("{:?}", symbol);
+        assert_eq!(symbol.name(), Ok("data1"));
+        assert_eq!(symbol.address(), 72 + data1_offset);
+        assert_eq!(symbol.kind(), SymbolKind::Data);
+        assert_eq!(symbol.section_index(), Some(SectionIndex(data_index)));
+        assert_eq!(symbol.scope(), SymbolScope::Linkage);
+        assert!(!symbol.is_undefined());
+        let SymbolFlags::Xcoff { x_smclas, .. } = symbol.flags() else {
+            panic!("unexpected symbol flags {:?}", symbol.flags());
+        };
+        assert_eq!(x_smclas, object::xcoff::XMC_RW);
+
+        symbol = symbols.next().unwrap();
+        println!("{:?}", symbol);
+        assert_eq!(symbol.name(), Ok("bss1"));
+        assert_eq!(symbol.address(), 88 + bss1_offset);
+        assert_eq!(symbol.kind(), SymbolKind::Data);
+        assert_eq!(symbol.section_index(), Some(SectionIndex(bss_index)));
+        assert_eq!(symbol.scope(), SymbolScope::Linkage);
+        assert!(!symbol.is_undefined());
+        let SymbolFlags::Xcoff { x_smclas, .. } = symbol.flags() else {
+            panic!("unexpected symbol flags {:?}", symbol.flags());
+        };
+        assert_eq!(x_smclas, object::xcoff::XMC_BS);
+
+        assert!(symbols.next().is_none());
+
+        let mut relocations = data.relocations();
+
+        let (offset, relocation) = relocations.next().unwrap();
+        println!("{:?}", relocation);
+        assert_eq!(offset, 4);
+        assert_eq!(relocation.kind(), RelocationKind::Absolute);
+        assert_eq!(relocation.encoding(), RelocationEncoding::Generic);
+        assert_eq!(relocation.size(), 32);
+        assert_eq!(
+            relocation.target(),
+            read::RelocationTarget::Symbol(func1_symbol)
+        );
+        assert_eq!(relocation.addend(), 0);
+        assert!(relocations.next().is_none());
 
         let mut relocations = text.relocations();
 
