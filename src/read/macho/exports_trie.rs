@@ -113,7 +113,7 @@ struct Frame<'data> {
 #[derive(Debug)]
 struct NodeIterator<'data> {
     data: &'data [u8],
-    first: bool,
+    need_root: bool,
     stack: Vec<Frame<'data>>,
     // Accumulates the prefix edge strings as we traverse the trie.
     name_buf: Vec<u8>,
@@ -124,7 +124,7 @@ impl<'data> NodeIterator<'data> {
     pub(super) fn new(data: &'data [u8]) -> Self {
         NodeIterator {
             data,
-            first: true,
+            need_root: !data.is_empty(), // Empty trie is valid.
             stack: Vec::new(),
             name_buf: Vec::new(),
         }
@@ -177,11 +177,8 @@ impl<'data> NodeIterator<'data> {
     }
 
     fn parse_node(&mut self) -> Result<Option<Option<ExportSymbol<'data>>>> {
-        if self.first {
-            self.first = false;
-            if self.data.is_empty() {
-                return Ok(None);
-            }
+        if self.need_root {
+            self.need_root = false;
             // The root node is at offset 0.
             return Ok(Some(self.push_node(0)?));
         }
