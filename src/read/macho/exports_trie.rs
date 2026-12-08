@@ -105,7 +105,6 @@ impl<'data> ExportSymbol<'data> {
 #[derive(Debug)]
 struct Frame<'data> {
     data: Bytes<'data>,
-    offset: u64,
     children_remaining: u8,
     name_buf_len: usize,
 }
@@ -114,6 +113,8 @@ struct Frame<'data> {
 struct NodeIterator<'data> {
     data: &'data [u8],
     need_root: bool,
+    // Handle cycles and shared nodes by limiting bytes read.
+    limit: usize,
     stack: Vec<Frame<'data>>,
     // Accumulates the prefix edge strings as we traverse the trie.
     name_buf: Vec<u8>,
@@ -125,9 +126,18 @@ impl<'data> NodeIterator<'data> {
         NodeIterator {
             data,
             need_root: !data.is_empty(), // Empty trie is valid.
+            limit: data.len(),
             stack: Vec::new(),
             name_buf: Vec::new(),
         }
+    }
+
+    fn check_limit(&mut self, parsed: usize) -> Result<()> {
+        self.limit = self
+            .limit
+            .checked_sub(parsed)
+            .read_error("Too many nodes in Mach-O exports trie")?;
+        Ok(())
     }
 
     fn push_node(&mut self, offset: u64) -> Result<Option<ExportSymbol<'data>>> {
@@ -136,6 +146,7 @@ impl<'data> NodeIterator<'data> {
                 .get(offset as usize..)
                 .read_error("Invalid exports trie offset")?,
         );
+        let start_len = data.len();
         let terminal_size = data
             .read_uleb128()
             .read_error("Invalid exports trie terminal size")?;
@@ -147,6 +158,7 @@ impl<'data> NodeIterator<'data> {
                     .read_error("Exports trie terminal size exceeds bounds")?,
             )?;
             Some(ExportSymbol {
+                // TODO: quadratic worst case
                 name: self.name_buf.clone().into_boxed_slice(),
                 flags,
                 data: export_data,
@@ -155,9 +167,9 @@ impl<'data> NodeIterator<'data> {
         let children_count = *data
             .read::<u8>()
             .read_error("Invalid exports trie children count")?;
+        self.check_limit(start_len - data.len())?;
         self.stack.push(Frame {
             data,
-            offset,
             children_remaining: children_count,
             name_buf_len: self.name_buf.len(),
         });
@@ -193,6 +205,7 @@ impl<'data> NodeIterator<'data> {
                 self.stack.pop();
                 continue;
             }
+            let start_len = frame.data.len();
             let edge_str = frame
                 .data
                 .read_string()
@@ -201,11 +214,14 @@ impl<'data> NodeIterator<'data> {
                 .data
                 .read_uleb128()
                 .read_error("Invalid exports trie child offset")?;
-            frame.children_remaining -= 1;
-            self.name_buf.extend(edge_str);
-            if self.stack.iter().any(|frame| frame.offset == child_offset) {
-                return Err(Error("Invalid exports trie child offset"));
+            if child_offset == 0 {
+                // check_limit would catch this too, but later.
+                return Err(Error("Mach-O exports trie child offset is zero"));
             }
+            frame.children_remaining -= 1;
+            let bytes_read = start_len - frame.data.len();
+            self.check_limit(bytes_read)?;
+            self.name_buf.extend(edge_str);
             return Ok(Some(self.push_node(child_offset)?));
         }
     }
@@ -355,6 +371,48 @@ mod tests {
         ];
         let mut exports = ExportsTrieIterator::new(&data);
         assert!(exports.next().is_err());
+        assert!(exports.next().unwrap().is_none());
+    }
+
+    #[test]
+    fn shared_subtrees() {
+        let mut data = Vec::new();
+        for i in 1..=15 {
+            // Both children are the next node.
+            let child_offset = i * 8;
+            data.extend([
+                0x00, // terminal_size
+                0x02, // children_count
+                b'a',
+                0x00, // edge_str
+                child_offset,
+                b'b',
+                0x00, // edge_str
+                child_offset,
+            ]);
+            assert_eq!(usize::from(child_offset), data.len());
+        }
+        // Terminal node.
+        data.extend([
+            0x02, // terminal_size
+            0x00, // flags
+            0x10, // address
+            0x00, // children_count
+        ]);
+        let mut exports = ExportsTrieIterator::new(&data);
+        assert_eq!(exports.next().unwrap().unwrap().name(), [b'a'; 15]);
+        let mut count = 1;
+        loop {
+            match exports.next() {
+                Ok(Some(_)) => count += 1,
+                Ok(None) => panic!("expected error after {count} symbols"),
+                Err(err) => {
+                    assert_eq!(err, Error("Too many nodes in Mach-O exports trie"));
+                    break;
+                }
+            }
+        }
+        assert!(count < data.len());
         assert!(exports.next().unwrap().is_none());
     }
 
