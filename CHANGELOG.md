@@ -2,6 +2,57 @@
 
 --------------------------------------------------------------------------------
 
+## 0.41.1
+
+Released 2026/12/08.
+
+### Changed
+
+* Fixed `SHT_AARCH64_ATTRIBUTES` handling in `build::elf::Builder`.
+  [#1034](https://github.com/gimli-rs/object/pull/1034)
+
+* Fixed null terminator check for `read::pe::ImportThunkList`.
+  [#1039](https://github.com/gimli-rs/object/pull/1039)
+
+* Fixed XCOFF BSS section size handling for both read and write.
+  [#1041](https://github.com/gimli-rs/object/pull/1041)
+
+* Fixed XCOFF relocation offset handling for both read and write.
+  [#1041](https://github.com/gimli-rs/object/pull/1041)
+
+* Fixed XCOFF section address calculations in `write::Object`.
+  [#1041](https://github.com/gimli-rs/object/pull/1041)
+
+* Fixed some XCOFF standard section mappings in `write::Object`.
+  [#1041](https://github.com/gimli-rs/object/pull/1041)
+
+* Fixed malformed bloom shift handling in `read::elf::GnuHashTable::find`.
+  [#1042](https://github.com/gimli-rs/object/pull/1042)
+
+* Fixed parsing of empty trie in `read::macho::ExportsTrieIterator`.
+  [#1044](https://github.com/gimli-rs/object/pull/1044)
+
+* Improved malformed trie handling in `read::macho::ExportsTrieIterator`.
+  [#1045](https://github.com/gimli-rs/object/pull/1045)
+
+* Updated `wasmparser` dependency.
+
+### Added
+
+* Added `Architecture::TriCore`.
+  [#1024](https://github.com/gimli-rs/object/pull/1024)
+
+* Added `read::coff::ImportFile::import_header`.
+  [#1027](https://github.com/gimli-rs/object/pull/1027)
+
+* Added `read::WasmFile::wasm_target_features`.
+  [#1036](https://github.com/gimli-rs/object/pull/1036)
+
+* Added missing ELF PPC64 relocation constants.
+  [#1037](https://github.com/gimli-rs/object/pull/1037)
+
+--------------------------------------------------------------------------------
+
 ## 0.41.0
 
 Released 2026/11/10.
