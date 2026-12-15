@@ -1,7 +1,7 @@
 #![cfg(all(feature = "read", feature = "write"))]
 
 use object::read::elf::Sym;
-use object::read::{Object, ObjectSymbol};
+use object::read::{Object, ObjectSection, ObjectSymbol};
 use object::{Architecture, BinaryFormat, Endianness, SymbolFlags, SymbolKind, SymbolScope};
 use object::{read, write};
 
@@ -246,4 +246,92 @@ fn macho_x86_64_common() {
 
     let symbol = symbols.next();
     assert!(symbol.is_none(), "unexpected symbol {:?}", symbol);
+}
+
+#[cfg(feature = "xcoff")]
+#[test]
+fn xcoff_powerpc_common() {
+    for arch in [Architecture::PowerPc, Architecture::PowerPc64] {
+        let mut object = write::Object::new(BinaryFormat::Xcoff, arch, Endianness::Big);
+
+        let symbol = write::Symbol {
+            name: b"v1".to_vec(),
+            value: 0,
+            size: 0,
+            kind: SymbolKind::Data,
+            scope: SymbolScope::Linkage,
+            weak: false,
+            section: write::SymbolSection::Undefined,
+            flags: SymbolFlags::None,
+        };
+        object.add_common_symbol(symbol, 4, 4);
+
+        let symbol = write::Symbol {
+            name: b"v2".to_vec(),
+            value: 0,
+            size: 0,
+            kind: SymbolKind::Data,
+            scope: SymbolScope::Linkage,
+            weak: false,
+            section: write::SymbolSection::Undefined,
+            flags: SymbolFlags::None,
+        };
+        object.add_common_symbol(symbol, 8, 8);
+
+        // Also check undefined symbols, which are very similar.
+        let symbol = write::Symbol {
+            name: b"v3".to_vec(),
+            value: 0,
+            size: 0,
+            kind: SymbolKind::Data,
+            scope: SymbolScope::Linkage,
+            weak: false,
+            section: write::SymbolSection::Undefined,
+            flags: SymbolFlags::None,
+        };
+        object.add_symbol(symbol);
+
+        let bytes = object.write().unwrap();
+
+        //std::fs::write(&"common.o", &bytes).unwrap();
+
+        let object = read::File::parse(&*bytes).unwrap();
+        assert_eq!(object.format(), BinaryFormat::Xcoff);
+        assert_eq!(object.architecture(), arch);
+
+        let bss = object.section_by_name(".bss").unwrap();
+
+        let symbol = object.symbol_by_name("v1").unwrap();
+        println!("{:?}", symbol);
+        assert_eq!(symbol.kind(), SymbolKind::Data);
+        assert_eq!(symbol.section_index(), Some(bss.index()));
+        assert!(!symbol.is_weak());
+        assert!(!symbol.is_undefined());
+        assert!(symbol.is_common());
+        assert_eq!(symbol.address(), bss.address());
+        assert_eq!(symbol.size(), 4);
+        let SymbolFlags::Xcoff { x_smtyp, .. } = symbol.flags() else {
+            panic!("unexpected symbol flags {:?}", symbol.flags());
+        };
+        assert_eq!(x_smtyp.typ(), object::xcoff::XTY_CM);
+
+        let symbol = object.symbol_by_name("v2").unwrap();
+        println!("{:?}", symbol);
+        assert_eq!(symbol.kind(), SymbolKind::Data);
+        assert_eq!(symbol.section_index(), Some(bss.index()));
+        assert!(!symbol.is_weak());
+        assert!(!symbol.is_undefined());
+        assert!(symbol.is_common());
+        assert_eq!(symbol.address(), bss.address() + 8);
+        assert_eq!(symbol.size(), 8);
+
+        let symbol = object.symbol_by_name("v3").unwrap();
+        println!("{:?}", symbol);
+        assert_eq!(symbol.section(), read::SymbolSection::Undefined);
+        assert!(!symbol.is_weak());
+        assert!(symbol.is_undefined());
+        assert!(!symbol.is_common());
+        assert_eq!(symbol.address(), 0);
+        assert_eq!(symbol.size(), 0);
+    }
 }

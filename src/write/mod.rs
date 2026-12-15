@@ -544,7 +544,22 @@ impl<'a> Object<'a> {
     ///
     /// `align` must be a power of two. It is ignored for COFF, which has no way of
     /// encoding the alignment of a common symbol.
+    ///
+    /// For XCOFF, common symbols are `XTY_CM` csects in the `.bss` (or `.tbss`) section,
+    /// so this instead allocates space for the symbol in that section.
     pub fn add_common_symbol(&mut self, mut symbol: Symbol, size: u64, align: u64) -> SymbolId {
+        #[cfg(feature = "xcoff")]
+        if self.format == BinaryFormat::Xcoff {
+            let section = if symbol.kind == SymbolKind::Tls {
+                StandardSection::UninitializedTls
+            } else {
+                StandardSection::UninitializedData
+            };
+            let section = self.section_id(section);
+            let symbol_id = self.add_symbol(symbol);
+            self.add_symbol_bss(symbol_id, section, size, align);
+            return symbol_id;
+        }
         symbol.section = SymbolSection::Common;
         symbol.size = size;
         symbol.value = align;
