@@ -473,7 +473,17 @@ impl<'data, 'file, Xcoff: FileHeader, R: ReadRef<'data>> ObjectSymbol<'data>
 
     #[inline]
     fn is_common(&self) -> bool {
-        self.symbol.n_sclass() == xcoff::C_EXT && self.symbol.n_scnum() == xcoff::N_UNDEF
+        // Common symbols are csects with a symbol type of `XTY_CM`.
+        // Undefined external symbols use `XTY_ER` and are not common.
+        if self.symbol.has_aux_csect() {
+            if let Ok(aux_csect) = self
+                .symbols
+                .aux_csect(self.index, self.symbol.n_numaux() as usize)
+            {
+                return aux_csect.sym_type() == xcoff::XTY_CM;
+            }
+        }
+        false
     }
 
     #[inline]
