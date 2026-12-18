@@ -195,3 +195,31 @@ fn wasm_function_ranges() {
     }
     assert_eq!(function_count, ranges.len());
 }
+
+#[test]
+fn wasm_memory_index() {
+    let data = read_testfile("reloc.o");
+    let file = WasmFile::parse(&*data).unwrap();
+    let mut segment_count = 0;
+    for section in file.sections() {
+        if section.wasm_index().is_some() {
+            assert_eq!(section.wasm_memory_index(), None);
+        } else {
+            assert_eq!(section.wasm_memory_index(), Some(0));
+            segment_count += 1;
+        }
+    }
+    assert_eq!(segment_count, 6);
+
+    // Passive data segments.
+    let data = read_testfile("dylink-shared-memory.wasm");
+    let file = WasmFile::parse(&*data).unwrap();
+    let mut segment_count = 0;
+    for section in file.sections() {
+        assert_eq!(section.wasm_memory_index(), None);
+        if section.wasm_index().is_none() {
+            segment_count += 1;
+        }
+    }
+    assert_eq!(segment_count, 3);
+}
