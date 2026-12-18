@@ -341,6 +341,25 @@ pub struct TargetFeature<'data> {
     pub name: &'data str,
 }
 
+/// An entry in the import section.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Import<'data> {
+    pub module: &'data str,
+    pub name: &'data str,
+    pub kind: ExternalKind,
+    /// Index of the item in the index space for its kind.
+    pub index: u32,
+}
+
+/// An entry in the export section.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Export<'data> {
+    pub name: &'data str,
+    pub kind: ExternalKind,
+    /// Index of the item in the index space for its kind.
+    pub index: u32,
+}
+
 impl RelocationType {
     /// Number of bytes this relocation overwrites.
     pub const fn extent(self) -> Option<u8> {
