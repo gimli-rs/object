@@ -1,7 +1,9 @@
 #![cfg(all(feature = "wasm", feature = "std"))]
 
 use object::read::wasm::WasmFile;
-use object::read::{ExportFlags, Object, ObjectSection, RelocationTarget, SectionIndex};
+use object::read::{
+    ExportFlags, Object, ObjectSection, ObjectSymbol, RelocationTarget, SectionIndex, SymbolKind,
+};
 use object::wasm;
 use std::path::PathBuf;
 
@@ -166,4 +168,30 @@ fn wasm_exports_relocatable() {
             index: 0,
         }]
     );
+    assert_eq!(file.wasm_function_ranges(), [(2, 2)]);
+}
+
+#[test]
+fn wasm_function_ranges() {
+    let data = read_testfile("reloc.o");
+    let file = WasmFile::parse(&*data).unwrap();
+
+    let ranges = file.wasm_function_ranges();
+    assert_eq!(ranges, [(3, 197), (201, 3), (205, 16)]);
+
+    let code = file.wasm_section_by_id(wasm::SEC_CODE).unwrap();
+    let code_data = code.data().unwrap();
+    for &(address, size) in ranges {
+        // Each body ends with an `end` instruction.
+        assert_eq!(code_data[(address + size) as usize - 1], 0x0b);
+    }
+
+    let mut function_count = 0;
+    for symbol in file.symbols() {
+        if symbol.kind() == SymbolKind::Text && symbol.section_index() == Some(code.index()) {
+            assert!(ranges.contains(&(symbol.address(), symbol.size())));
+            function_count += 1;
+        }
+    }
+    assert_eq!(function_count, ranges.len());
 }

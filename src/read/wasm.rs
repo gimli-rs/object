@@ -60,6 +60,8 @@ pub struct WasmFile<'data, R = &'data [u8]> {
     exports: Vec<wasm::Export<'data>>,
     // Target and flags for each entry in `exports`. Empty for relocatable objects.
     export_extras: Vec<WasmExportExtra<'data>>,
+    // Address and size of each code section entry.
+    function_ranges: Vec<(u64, u64)>,
     // Address of the function body for the entry point.
     entry: u64,
     marker: PhantomData<R>,
@@ -162,6 +164,7 @@ impl<'data, R: ReadRef<'data>> WasmFile<'data, R> {
             import_flags: Vec::new(),
             exports: Vec::new(),
             export_extras: Vec::new(),
+            function_ranges: Vec::new(),
             entry: 0,
             marker: PhantomData,
         };
@@ -188,8 +191,6 @@ impl<'data, R: ReadRef<'data>> WasmFile<'data, R> {
 
         // Function kind for each function section entry.
         let mut local_func_kinds = Vec::new();
-        // Address range of each code section entry.
-        let mut code_ranges = Vec::new();
         // Value of each global section entry if the global is a constant integer.
         let mut global_values = Vec::new();
 
@@ -262,7 +263,7 @@ impl<'data, R: ReadRef<'data>> WasmFile<'data, R> {
                     let range = body.range();
                     let address = range.start - code_range_start;
                     let size = range.end - range.start;
-                    code_ranges.push((address, size));
+                    file.function_ranges.push((address, size));
                 }
                 wp::Payload::DataSection(section) => {
                     let section_range = section.range();
@@ -550,14 +551,14 @@ impl<'data, R: ReadRef<'data>> WasmFile<'data, R> {
             }
         }
 
-        // Bias to apply to function indices when accessing `local_func_kinds` and `code_ranges`.
+        // Bias to apply to function indices when accessing `local_func_kinds` and `function_ranges`.
         let local_func_base = import_funcs.len() as u32;
         // Bias to apply to global indices when accessing `global_values`.
         let local_global_base = import_globals.len() as u32;
 
         if let Some(entry_func_id) = entry_func_id {
             if let Some(local_func_index) = entry_func_id.checked_sub(local_func_base) {
-                if let Some(range) = code_ranges.get(local_func_index as usize) {
+                if let Some(range) = file.function_ranges.get(local_func_index as usize) {
                     file.entry = range.0;
                 }
             }
@@ -692,7 +693,8 @@ impl<'data, R: ReadRef<'data>> WasmFile<'data, R> {
                         index, mut name, ..
                     } => {
                         if let Some(local_func_index) = index.checked_sub(local_func_base) {
-                            if let Some(range) = code_ranges.get(local_func_index as usize).copied()
+                            if let Some(range) =
+                                file.function_ranges.get(local_func_index as usize).copied()
                             {
                                 address = range.0;
                                 size = range.1;
@@ -814,7 +816,7 @@ impl<'data, R: ReadRef<'data>> WasmFile<'data, R> {
                 } else if export.kind == wp::ExternalKind::Func {
                     if let Some(local_func_index) = export.index.checked_sub(local_func_base) {
                         // We know the code address for local functions.
-                        if let Some(range) = code_ranges.get(local_func_index as usize) {
+                        if let Some(range) = file.function_ranges.get(local_func_index as usize) {
                             target = ExportTarget::Address { address: range.0 };
                         }
                     }
@@ -852,7 +854,7 @@ impl<'data, R: ReadRef<'data>> WasmFile<'data, R> {
                 }
                 if export.kind == wp::ExternalKind::Func {
                     if let Some(local_func_index) = export.index.checked_sub(local_func_base) {
-                        if let Some(range) = code_ranges.get(local_func_index as usize) {
+                        if let Some(range) = file.function_ranges.get(local_func_index as usize) {
                             address = range.0;
                             size = range.1
                         }
@@ -896,7 +898,8 @@ impl<'data, R: ReadRef<'data>> WasmFile<'data, R> {
                     else {
                         continue;
                     };
-                    let Some((address, size)) = code_ranges.get(local_func_index as usize).copied()
+                    let Some((address, size)) =
+                        file.function_ranges.get(local_func_index as usize).copied()
                     else {
                         continue;
                     };
@@ -998,6 +1001,15 @@ impl<'data, R> WasmFile<'data, R> {
     /// Unlike [`Object::exports`], this includes the exports of relocatable objects.
     pub fn wasm_exports(&self) -> &[wasm::Export<'data>] {
         &self.exports
+    }
+
+    /// Return the address and size of each function body in the code section.
+    ///
+    /// These are the same as the address and size of a symbol for the function.
+    /// The address is the offset within the code section of the body, which
+    /// follows its size prefix.
+    pub fn wasm_function_ranges(&self) -> &[(u64, u64)] {
+        &self.function_ranges
     }
 
     /// Return the entries of the data section's relocations that apply to `segment`.
