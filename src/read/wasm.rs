@@ -53,9 +53,13 @@ pub struct WasmFile<'data, R = &'data [u8]> {
     // Entries in `WASM_DYLINK_NEEDED` sub-section.
     needed: Vec<&'data str>,
     // Entries in the imports section.
-    imports: Vec<WasmImportInternal<'data>>,
+    imports: Vec<wasm::Import<'data>>,
+    // Flags from the `dylink.0` section for each entry in `imports`.
+    import_flags: Vec<Option<wasm::SymbolFlags>>,
     // Entries in the exports section.
-    exports: Vec<WasmExportInternal<'data>>,
+    exports: Vec<wasm::Export<'data>>,
+    // Target and flags for each entry in `exports`. Empty for relocatable objects.
+    export_extras: Vec<WasmExportExtra<'data>>,
     // Address of the function body for the entry point.
     entry: u64,
     marker: PhantomData<R>,
@@ -155,7 +159,9 @@ impl<'data, R: ReadRef<'data>> WasmFile<'data, R> {
             target_features: Vec::new(),
             needed: Vec::new(),
             imports: Vec::new(),
+            import_flags: Vec::new(),
             exports: Vec::new(),
+            export_extras: Vec::new(),
             entry: 0,
             marker: PhantomData,
         };
@@ -478,13 +484,13 @@ impl<'data, R: ReadRef<'data>> WasmFile<'data, R> {
                         .ok()
                         .map(|index| wasm::SymbolFlags(import_infos[index].flags.bits()));
 
-                    file.imports.push(WasmImportInternal {
+                    file.imports.push(wasm::Import {
                         module,
                         name,
                         kind,
                         index,
-                        flags,
                     });
+                    file.import_flags.push(flags);
 
                     if file.has_linking {
                         // Relocatable objects should have a symbol table, so we don't need to add
@@ -560,7 +566,22 @@ impl<'data, R: ReadRef<'data>> WasmFile<'data, R> {
         let mut parsed_exports = Vec::new();
         if let Some(exports) = exports {
             for export in exports {
-                parsed_exports.push(export.read_error("Couldn't read an export item")?);
+                let export = export.read_error("Couldn't read an export item")?;
+                let kind = match export.kind {
+                    wp::ExternalKind::Func => wasm::EXTERNAL_FUNCTION,
+                    wp::ExternalKind::Table => wasm::EXTERNAL_TABLE,
+                    wp::ExternalKind::Memory => wasm::EXTERNAL_MEMORY,
+                    wp::ExternalKind::Global => wasm::EXTERNAL_GLOBAL,
+                    wp::ExternalKind::Tag => wasm::EXTERNAL_TAG,
+                    // Shouldn't occur for exports.
+                    wp::ExternalKind::FuncExact => wasm::EXTERNAL_FUNCTION_EXACT,
+                };
+                file.exports.push(wasm::Export {
+                    name: export.name,
+                    kind,
+                    index: export.index,
+                });
+                parsed_exports.push(export);
             }
         }
         let mut export_names = Vec::new();
@@ -768,16 +789,6 @@ impl<'data, R: ReadRef<'data>> WasmFile<'data, R> {
             }
 
             for export in parsed_exports {
-                let kind = match export.kind {
-                    wp::ExternalKind::Func => wasm::EXTERNAL_FUNCTION,
-                    wp::ExternalKind::Table => wasm::EXTERNAL_TABLE,
-                    wp::ExternalKind::Memory => wasm::EXTERNAL_MEMORY,
-                    wp::ExternalKind::Global => wasm::EXTERNAL_GLOBAL,
-                    wp::ExternalKind::Tag => wasm::EXTERNAL_TAG,
-                    // Shouldn't occur for exports.
-                    wp::ExternalKind::FuncExact => wasm::EXTERNAL_FUNCTION_EXACT,
-                };
-
                 let flags = export_infos
                     .binary_search_by_key(&export.name, |info| info.name)
                     .ok()
@@ -809,13 +820,7 @@ impl<'data, R: ReadRef<'data>> WasmFile<'data, R> {
                     }
                 }
 
-                file.exports.push(WasmExportInternal {
-                    name: export.name,
-                    kind,
-                    index: export.index,
-                    target,
-                    flags,
-                });
+                file.export_extras.push(WasmExportExtra { target, flags });
 
                 let (symbol_kind, section_idx) = match export.kind {
                     wp::ExternalKind::Func | wp::ExternalKind::FuncExact => {
@@ -979,6 +984,20 @@ impl<'data, R> WasmFile<'data, R> {
     /// Return the entries of the `target_features` custom section.
     pub fn wasm_target_features(&self) -> &[wasm::TargetFeature<'data>] {
         &self.target_features
+    }
+
+    /// Return the entries of the import section.
+    ///
+    /// Unlike [`Object::imports`], this includes the imports of relocatable objects.
+    pub fn wasm_imports(&self) -> &[wasm::Import<'data>] {
+        &self.imports
+    }
+
+    /// Return the entries of the export section.
+    ///
+    /// Unlike [`Object::exports`], this includes the exports of relocatable objects.
+    pub fn wasm_exports(&self) -> &[wasm::Export<'data>] {
+        &self.exports
     }
 
     /// Return the entries of the data section's relocations that apply to `segment`.
@@ -1195,11 +1214,13 @@ impl<'data, R: ReadRef<'data>> Object<'data> for WasmFile<'data, R> {
         if self.has_linking {
             return Ok(WasmImportIterator {
                 imports: [].iter(),
+                flags: [].iter(),
                 marker: PhantomData,
             });
         }
         Ok(WasmImportIterator {
             imports: self.imports.iter(),
+            flags: self.import_flags.iter(),
             marker: PhantomData,
         })
     }
@@ -1208,11 +1229,13 @@ impl<'data, R: ReadRef<'data>> Object<'data> for WasmFile<'data, R> {
         if self.has_linking {
             return Ok(WasmExportIterator {
                 exports: [].iter(),
+                extras: [].iter(),
                 marker: PhantomData,
             });
         }
         Ok(WasmExportIterator {
             exports: self.exports.iter(),
+            extras: self.export_extras.iter(),
             marker: PhantomData,
         })
     }
@@ -1892,19 +1915,7 @@ impl<'data, 'file, R> Iterator for WasmRelocationIterator<'data, 'file, R> {
 }
 
 #[derive(Clone, Debug)]
-struct WasmImportInternal<'data> {
-    module: &'data str,
-    name: &'data str,
-    kind: wasm::ExternalKind,
-    index: u32,
-    flags: Option<wasm::SymbolFlags>,
-}
-
-#[derive(Clone, Debug)]
-struct WasmExportInternal<'data> {
-    name: &'data str,
-    kind: wasm::ExternalKind,
-    index: u32,
+struct WasmExportExtra<'data> {
     target: ExportTarget<'data>,
     flags: Option<wasm::SymbolFlags>,
 }
@@ -1933,7 +1944,8 @@ impl<'data, 'file, R> Iterator for WasmImportLibraryIterator<'data, 'file, R> {
 /// An iterator for the imports in a [`WasmFile`].
 #[derive(Debug)]
 pub struct WasmImportIterator<'data, 'file, R = &'data [u8]> {
-    imports: slice::Iter<'file, WasmImportInternal<'data>>,
+    imports: slice::Iter<'file, wasm::Import<'data>>,
+    flags: slice::Iter<'file, Option<wasm::SymbolFlags>>,
     marker: PhantomData<R>,
 }
 
@@ -1942,17 +1954,18 @@ impl<'data, 'file, R> Iterator for WasmImportIterator<'data, 'file, R> {
 
     fn next(&mut self) -> Option<Self::Item> {
         let import = self.imports.next()?;
+        let flags = *self.flags.next()?;
         Some(Ok(Import {
             // We use `library` to mean the needed entries from the `dylink.0` custom section,
             // which are not specified per import.
             library: &[],
             name: NameOrOrdinal::Name(import.name.as_bytes()),
-            weak: import.flags.map(|f| f.binding()) == Some(wasm::SYM_BINDING_WEAK),
+            weak: flags.map(|f| f.binding()) == Some(wasm::SYM_BINDING_WEAK),
             flags: ImportFlags::Wasm {
                 module: import.module,
                 kind: import.kind,
                 index: import.index,
-                flags: import.flags,
+                flags,
             },
         }))
     }
@@ -1961,7 +1974,8 @@ impl<'data, 'file, R> Iterator for WasmImportIterator<'data, 'file, R> {
 /// An iterator for the exports in a [`WasmFile`].
 #[derive(Debug)]
 pub struct WasmExportIterator<'data, 'file, R = &'data [u8]> {
-    exports: slice::Iter<'file, WasmExportInternal<'data>>,
+    exports: slice::Iter<'file, wasm::Export<'data>>,
+    extras: slice::Iter<'file, WasmExportExtra<'data>>,
     marker: PhantomData<R>,
 }
 
@@ -1970,14 +1984,15 @@ impl<'data, 'file, R> Iterator for WasmExportIterator<'data, 'file, R> {
 
     fn next(&mut self) -> Option<Self::Item> {
         let export = self.exports.next()?;
+        let extra = self.extras.next()?;
         Some(Ok(Export {
             name: NameOrOrdinal::Name(export.name.as_bytes().into()),
-            target: export.target,
-            weak: export.flags.map(|f| f.binding()) == Some(wasm::SYM_BINDING_WEAK),
+            target: extra.target,
+            weak: extra.flags.map(|f| f.binding()) == Some(wasm::SYM_BINDING_WEAK),
             flags: ExportFlags::Wasm {
                 kind: export.kind,
                 index: export.index,
-                flags: export.flags,
+                flags: extra.flags,
             },
         }))
     }

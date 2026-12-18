@@ -1,7 +1,7 @@
 #![cfg(all(feature = "wasm", feature = "std"))]
 
 use object::read::wasm::WasmFile;
-use object::read::{Object, ObjectSection, RelocationTarget, SectionIndex};
+use object::read::{ExportFlags, Object, ObjectSection, RelocationTarget, SectionIndex};
 use object::wasm;
 use std::path::PathBuf;
 
@@ -85,5 +85,85 @@ fn wasm_relocations_raw() {
             .unwrap()
             .wasm_relocations()
             .is_empty()
+    );
+}
+
+#[test]
+fn wasm_imports_exports() {
+    // The imports of relocatable objects are only returned by the low level API.
+    let data = read_testfile("reloc.o");
+    let file = WasmFile::parse(&*data).unwrap();
+    assert_eq!(file.imports().unwrap().count(), 0);
+    assert_eq!(
+        file.wasm_imports()
+            .iter()
+            .map(|import| (import.module, import.name, import.kind, import.index))
+            .collect::<Vec<_>>(),
+        [
+            ("env", "__linear_memory", wasm::EXTERNAL_MEMORY, 0),
+            ("env", "__stack_pointer", wasm::EXTERNAL_GLOBAL, 0),
+            ("env", "_Z13external_funcv", wasm::EXTERNAL_FUNCTION, 0),
+            ("env", "__indirect_function_table", wasm::EXTERNAL_TABLE, 0),
+            ("env", "__tls_base", wasm::EXTERNAL_GLOBAL, 1),
+            ("env", "__cpp_exception", wasm::EXTERNAL_TAG, 0),
+            ("env", "__cxa_begin_catch", wasm::EXTERNAL_FUNCTION, 1),
+            ("env", "__cxa_end_catch", wasm::EXTERNAL_FUNCTION, 2),
+        ]
+    );
+    assert!(file.wasm_exports().is_empty());
+
+    let data = read_testfile("base.wasm");
+    let file = WasmFile::parse(&*data).unwrap();
+    assert_eq!(file.wasm_imports().len(), file.imports().unwrap().count());
+    assert_eq!(
+        file.wasm_exports(),
+        [
+            wasm::Export {
+                name: "memory",
+                kind: wasm::EXTERNAL_MEMORY,
+                index: 0,
+            },
+            wasm::Export {
+                name: "_start",
+                kind: wasm::EXTERNAL_FUNCTION,
+                index: 6,
+            },
+        ]
+    );
+    for (raw, export) in file.wasm_exports().iter().zip(file.exports().unwrap()) {
+        let export = export.unwrap();
+        assert_eq!(export.name().name(), Some(raw.name.as_bytes()));
+        let ExportFlags::Wasm { kind, index, .. } = export.flags() else {
+            panic!("unexpected export flags");
+        };
+        assert_eq!((kind, index), (raw.kind, raw.index));
+    }
+}
+
+#[test]
+fn wasm_exports_relocatable() {
+    #[rustfmt::skip]
+    let data = [
+        0x00, b'a', b's', b'm', 0x01, 0x00, 0x00, 0x00,
+        // Type section: `() -> ()`.
+        0x01, 0x04, 0x01, 0x60, 0x00, 0x00,
+        // Function section.
+        0x03, 0x02, 0x01, 0x00,
+        // Export section: function 0 as `f`.
+        0x07, 0x05, 0x01, 0x01, b'f', 0x00, 0x00,
+        // Code section.
+        0x0a, 0x04, 0x01, 0x02, 0x00, 0x0b,
+        // `linking` section without subsections.
+        0x00, 0x09, 0x07, b'l', b'i', b'n', b'k', b'i', b'n', b'g', 0x02,
+    ];
+    let file = WasmFile::parse(&data[..]).unwrap();
+    assert_eq!(file.exports().unwrap().count(), 0);
+    assert_eq!(
+        file.wasm_exports(),
+        [wasm::Export {
+            name: "f",
+            kind: wasm::EXTERNAL_FUNCTION,
+            index: 0,
+        }]
     );
 }
