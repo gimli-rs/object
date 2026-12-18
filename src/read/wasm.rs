@@ -73,8 +73,8 @@ struct WasmDataSegmentInternal<'data> {
     info: Option<wp::Segment<'data>>,
     /// The address of the segment in linear memory (for active segments), or 0.
     address: u64,
-    /// Whether this is a passive (non-active) data segment.
-    is_passive: bool,
+    /// The index of the memory that the segment is loaded into, or `None` for passive segments.
+    memory_index: Option<u32>,
     /// File offset of `data` within the wasm module.
     file_offset: u64,
     /// Offset of `data` within the section.
@@ -271,9 +271,13 @@ impl<'data, R: ReadRef<'data>> WasmFile<'data, R> {
                     for segment in section.clone() {
                         let segment = segment.read_error("Couldn't read a data segment")?;
                         let mut address = 0u64;
-                        let mut is_passive = false;
+                        let mut memory_index = None;
                         match &segment.kind {
-                            wp::DataKind::Active { offset_expr, .. } => {
+                            wp::DataKind::Active {
+                                memory_index: index,
+                                offset_expr,
+                            } => {
+                                memory_index = Some(*index);
                                 let init = offset_expr.get_operators_reader().read();
                                 address = match init
                                     .read_error("Couldn't read a data segment offset expr")?
@@ -283,16 +287,14 @@ impl<'data, R: ReadRef<'data>> WasmFile<'data, R> {
                                     _ => 0,
                                 };
                             }
-                            wp::DataKind::Passive => {
-                                is_passive = true;
-                            }
+                            wp::DataKind::Passive => {}
                         }
                         let file_offset = segment.range.end - segment.data.len() as u64;
                         let section_offset = file_offset - section_range.start;
                         file.data_segments.push(WasmDataSegmentInternal {
                             info: None,
                             address,
-                            is_passive,
+                            memory_index,
                             file_offset,
                             section_offset,
                             data: segment.data,
@@ -1286,7 +1288,7 @@ impl<'data, 'file, R> Iterator for WasmSegmentIterator<'data, 'file, R> {
         loop {
             let segment = self.iter.next()?;
             // Passive segments are not loaded automatically.
-            if segment.is_passive {
+            if segment.memory_index.is_none() {
                 continue;
             }
             return Some(WasmSegment {
@@ -1433,6 +1435,17 @@ impl<'data, 'file, R> WasmSection<'data, 'file, R> {
         match self.inner {
             WasmSectionInner::Section { section, .. } => Some(section.id),
             WasmSectionInner::DataSegment { .. } => None,
+        }
+    }
+
+    /// Return the index of the memory that this data segment is loaded into.
+    ///
+    /// Returns `None` for passive data segments, and for sections that are not
+    /// synthesized data-segment sections.
+    pub fn wasm_memory_index(&self) -> Option<u32> {
+        match self.inner {
+            WasmSectionInner::Section { .. } => None,
+            WasmSectionInner::DataSegment { segment, .. } => segment.memory_index,
         }
     }
 
