@@ -145,6 +145,7 @@ pub const LINKING_VERSION: u32 = 2;
 pub const LINKING_SECTION_NAME: &str = "linking";
 pub const RELOC_SECTION_PREFIX: &str = "reloc.";
 pub const TARGET_FEATURES_SECTION_NAME: &str = "target_features";
+pub const PRODUCERS_SECTION_NAME: &str = "producers";
 pub const NAME_SECTION_NAME: &str = "name";
 pub const DYLINK0_SECTION_NAME: &str = "dylink.0";
 pub const DYLINK_SECTION_NAME: &str = "dylink";
@@ -339,6 +340,15 @@ pub struct TargetFeature<'data> {
     pub prefix: u8,
     /// Name of the target feature.
     pub name: &'data str,
+}
+
+/// An entry in the `producers` custom section.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Producer<'data> {
+    /// Name of the field that lists this entry, such as `language`, `processed-by` or `sdk`.
+    pub field: &'data str,
+    pub name: &'data str,
+    pub version: &'data str,
 }
 
 /// An entry in the import section.

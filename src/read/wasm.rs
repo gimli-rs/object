@@ -50,6 +50,8 @@ pub struct WasmFile<'data, R = &'data [u8]> {
     init_funcs: Vec<wasm::InitFunc>,
     // Entries in the `target_features` custom section.
     target_features: Vec<wasm::TargetFeature<'data>>,
+    // Entries in the `producers` custom section.
+    producers: Vec<wasm::Producer<'data>>,
     // Entries in `WASM_DYLINK_NEEDED` sub-section.
     needed: Vec<&'data str>,
     // Entries in the imports section.
@@ -159,6 +161,7 @@ impl<'data, R: ReadRef<'data>> WasmFile<'data, R> {
             symbols: Vec::new(),
             init_funcs: Vec::new(),
             target_features: Vec::new(),
+            producers: Vec::new(),
             needed: Vec::new(),
             imports: Vec::new(),
             import_flags: Vec::new(),
@@ -412,6 +415,22 @@ impl<'data, R: ReadRef<'data>> WasmFile<'data, R> {
                         }
                         if !reader.eof() {
                             return Err(Error("Trailing bytes in Wasm target_features section"));
+                        }
+                    } else if name == wasm::PRODUCERS_SECTION_NAME {
+                        // https://github.com/WebAssembly/tool-conventions/blob/main/ProducersSection.md
+                        let reader = wp::BinaryReader::new(section.data(), section.data_offset());
+                        let fields = wp::ProducersSectionReader::new(reader)
+                            .read_error("Invalid Wasm producers section")?;
+                        for field in fields {
+                            let field = field.read_error("Invalid Wasm producers field")?;
+                            for value in field.values {
+                                let value = value.read_error("Invalid Wasm producers value")?;
+                                file.producers.push(wasm::Producer {
+                                    field: field.name,
+                                    name: value.name,
+                                    version: value.version,
+                                });
+                            }
                         }
                     } else if name.starts_with(".debug_") {
                         file.has_debug_symbols = true;
@@ -989,6 +1008,11 @@ impl<'data, R> WasmFile<'data, R> {
     /// Return the entries of the `target_features` custom section.
     pub fn wasm_target_features(&self) -> &[wasm::TargetFeature<'data>] {
         &self.target_features
+    }
+
+    /// Return the entries of the `producers` custom section.
+    pub fn wasm_producers(&self) -> &[wasm::Producer<'data>] {
+        &self.producers
     }
 
     /// Return the entries of the import section.
