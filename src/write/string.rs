@@ -1,4 +1,5 @@
 use alloc::vec::Vec;
+use core::cmp::Reverse;
 
 use crate::write::{Error, Result, WritableBuffer};
 
@@ -135,13 +136,13 @@ impl<'a> StringTable<'a> {
                 .map_err(|_| Error("string table size overflow".into()));
         }
 
-        let mut ids: Vec<_> = (0..self.strings.len()).collect();
-        sort(&mut ids, 1, &self.strings);
+        let mut ids: Vec<_> = (0..self.strings.len()).map(|id| (0, id)).collect();
+        sort(&mut ids, 0, &self.strings);
 
         self.offsets = vec![0; ids.len()];
         let mut offset = u64::from(base);
         let mut previous = &[][..];
-        for id in ids {
+        for (_, id) in ids {
             let string = self.strings.get_index(id).unwrap();
             let len = string.len() as u64 + 1;
             if previous.ends_with(string) {
@@ -170,12 +171,12 @@ impl<'a> StringTable<'a> {
         }
 
         // TODO: cache this result?
-        let mut ids: Vec<_> = (0..self.strings.len()).collect();
-        sort(&mut ids, 1, &self.strings);
+        let mut ids: Vec<_> = (0..self.strings.len()).map(|id| (0, id)).collect();
+        sort(&mut ids, 0, &self.strings);
 
         let mut size = base as u64;
         let mut previous = &[][..];
-        for id in ids {
+        for (_, id) in ids {
             let string = self.strings.get_index(id).unwrap();
             if !previous.ends_with(string) {
                 size += string.len() as u64 + 1;
@@ -186,58 +187,57 @@ impl<'a> StringTable<'a> {
     }
 }
 
-// Multi-key quicksort.
+// Multi-key sort, using 8 bytes of the strings at a time.
 //
 // Ordering is such that if a string is a suffix of at least one other string,
 // then it is placed immediately after one of those strings. That is:
 // - comparison starts at the end of the string
 // - shorter strings come later
 //
-// Based on the implementation in LLVM.
-fn sort(mut ids: &mut [usize], mut pos: usize, strings: &IndexSet<&[u8]>) {
-    loop {
-        if ids.len() <= 1 {
-            return;
+// Each id is stored with the bytes that are currently being compared.
+fn sort(mut ids: &mut [(u64, usize)], mut pos: usize, strings: &IndexSet<&[u8]>) {
+    while ids.len() > 1 {
+        for (key, id) in ids.iter_mut() {
+            *key = chunk(strings.get_index(*id).unwrap(), pos);
         }
+        ids.sort_unstable_by_key(|(key, _)| Reverse(*key));
+        pos += 8;
 
-        let pivot = byte(ids[0], pos, strings);
-        let mut lower = 0;
-        let mut upper = ids.len();
-        let mut i = 1;
-        while i < upper {
-            let b = byte(ids[i], pos, strings);
-            if b > pivot {
-                ids.swap(lower, i);
-                lower += 1;
-                i += 1;
-            } else if b < pivot {
-                upper -= 1;
-                ids.swap(upper, i);
+        // Loop for the largest group, and recurse for the others. This limits
+        // the recursion depth to the log of the number of strings.
+        let mut largest: &mut [(u64, usize)] = &mut [];
+        for group in ids.chunk_by_mut(|a, b| a.0 == b.0) {
+            // A single string, or strings with no more bytes to compare.
+            if group.len() == 1 || is_end(group[0].0) {
+                continue;
+            }
+            if group.len() > largest.len() {
+                sort(core::mem::replace(&mut largest, group), pos, strings);
             } else {
-                i += 1;
+                sort(group, pos, strings);
             }
         }
-
-        sort(&mut ids[..lower], pos, strings);
-        sort(&mut ids[upper..], pos, strings);
-
-        if pivot == 0 {
-            return;
-        }
-        ids = &mut ids[lower..upper];
-        pos += 1;
+        ids = largest;
     }
 }
 
-fn byte(id: usize, pos: usize, strings: &IndexSet<&[u8]>) -> u8 {
-    let string = strings.get_index(id).unwrap();
-    let len = string.len();
-    if len >= pos {
-        string[len - pos]
-    } else {
-        // We know the strings don't contain null bytes.
-        0
+// Return the 8 bytes that are before the last `pos` bytes of the string.
+//
+// The last of these is the most significant.
+fn chunk(string: &[u8], pos: usize) -> u64 {
+    let string = &string[..string.len().saturating_sub(pos)];
+    if let Some(bytes) = string.last_chunk() {
+        return u64::from_le_bytes(*bytes);
     }
+    // We know the strings don't contain null bytes, so use them for padding.
+    let mut bytes = [0; 8];
+    bytes[8 - string.len()..].copy_from_slice(string);
+    u64::from_le_bytes(bytes)
+}
+
+// Return true if the chunk includes the start of the string.
+fn is_end(chunk: u64) -> bool {
+    chunk as u8 == 0
 }
 
 #[cfg(test)]
@@ -263,6 +263,24 @@ mod tests {
 
         let mut data = Vec::new();
         assert!(table.write(&mut data, 1).is_err());
+    }
+
+    #[test]
+    fn string_table_long_suffix() {
+        // Use lengths on both sides of the 8 byte chunks that are used for sorting.
+        let full = b"abcdefghijklmnopqrstuvwxyz";
+        let mut table = StringTable::default();
+        let ids: Vec<_> = (0..=full.len()).map(|i| table.add(&full[i..])).collect();
+        let other = table.add(b"_ijklmnopqrstuvwxyz");
+
+        let mut data = vec![0];
+        assert_eq!(table.write(&mut data, 1), Ok(48));
+        assert_eq!(data, b"\0abcdefghijklmnopqrstuvwxyz\0_ijklmnopqrstuvwxyz\0");
+        assert_eq!(table.get_offset(other), 28);
+        for (i, id) in ids.into_iter().enumerate() {
+            let offset = table.get_offset(id) as usize;
+            assert_eq!(data[offset..][..full.len() - i + 1], data[1 + i..28]);
+        }
     }
 
     #[test]
