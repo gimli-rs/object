@@ -1249,6 +1249,25 @@ impl RelocationMap {
                     return Err(Error("Unsupported relocation target"));
                 }
             },
+            // COFF uses these for references between DWARF sections.
+            RelocationKind::SectionOffset => match relocation.target() {
+                RelocationTarget::Symbol(symbol_idx) => {
+                    let symbol = file
+                        .symbol_by_index(symbol_idx)
+                        .read_error("Relocation with invalid symbol")?;
+                    let mut value = symbol.address();
+                    if let Some(section_idx) = symbol.section_index() {
+                        let section = file
+                            .section_by_index(section_idx)
+                            .read_error("Relocation with invalid section")?;
+                        value = value.wrapping_sub(section.address());
+                    }
+                    entry.addend = value.wrapping_add(entry.addend);
+                }
+                _ => {
+                    return Err(Error("Unsupported relocation target"));
+                }
+            },
             _ => {
                 return Err(Error("Unsupported relocation type"));
             }
