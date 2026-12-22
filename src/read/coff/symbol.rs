@@ -367,6 +367,10 @@ impl<'data, 'file, R: ReadRef<'data>, Coff: CoffHeader> ObjectSymbol<'data>
     }
 
     fn address(&self) -> u64 {
+        // The value of an absolute symbol is not relative to a section or the image base.
+        if self.symbol.section_number() == pe::IMAGE_SYM_ABSOLUTE {
+            return u64::from(self.symbol.value());
+        }
         self.symbol
             .address(self.file.image_base, &self.file.sections)
             .unwrap_or(None)

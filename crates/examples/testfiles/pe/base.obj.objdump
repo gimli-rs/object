@@ -25,8 +25,8 @@ Comdat { symbol: SymbolIndex(17), name: "__vfprintf_l", kind: Any } Sections: 5
 Comdat { symbol: SymbolIndex(18), name: "_printf", kind: Any } Sections: 6
 
 Symbols
-0: Symbol { name: "@comp.id", address: 0, size: 0, kind: Data, section: Absolute, scope: Compilation, weak: false, flags: Coff { typ: 0, storage_class: IMAGE_SYM_CLASS_STATIC } }
-1: Symbol { name: "@feat.00", address: 0, size: 0, kind: Data, section: Absolute, scope: Compilation, weak: false, flags: Coff { typ: 0, storage_class: IMAGE_SYM_CLASS_STATIC } }
+0: Symbol { name: "@comp.id", address: 1047556, size: 0, kind: Data, section: Absolute, scope: Compilation, weak: false, flags: Coff { typ: 0, storage_class: IMAGE_SYM_CLASS_STATIC } }
+1: Symbol { name: "@feat.00", address: 80010191, size: 0, kind: Data, section: Absolute, scope: Compilation, weak: false, flags: Coff { typ: 0, storage_class: IMAGE_SYM_CLASS_STATIC } }
 2: Symbol { name: ".drectve", address: 0, size: 2f, kind: Section, section: Section(SectionIndex(1)), scope: Compilation, weak: false, flags: CoffSection { typ: 0, storage_class: IMAGE_SYM_CLASS_STATIC, selection: 0, associative_section: None } }
 4: Symbol { name: ".debug$S", address: 0, size: 7c, kind: Section, section: Section(SectionIndex(2)), scope: Compilation, weak: false, flags: CoffSection { typ: 0, storage_class: IMAGE_SYM_CLASS_STATIC, selection: 0, associative_section: None } }
 6: Symbol { name: ".text$mn", address: 0, size: 14, kind: Section, section: Section(SectionIndex(3)), scope: Compilation, weak: false, flags: CoffSection { typ: 0, storage_class: IMAGE_SYM_CLASS_STATIC, selection: 0, associative_section: None } }
