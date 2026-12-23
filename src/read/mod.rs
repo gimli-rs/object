@@ -1249,6 +1249,26 @@ impl RelocationMap {
                     return Err(Error("Unsupported relocation target"));
                 }
             },
+            RelocationKind::SectionOffset => match relocation.target() {
+                RelocationTarget::Symbol(symbol_idx) => {
+                    let symbol = file
+                        .symbol_by_index(symbol_idx)
+                        .read_error("Relocation with invalid symbol")?;
+                    let section_idx = symbol
+                        .section_index()
+                        .read_error("Section offset relocation for symbol without section")?;
+                    let section = file
+                        .section_by_index(section_idx)
+                        .read_error("Relocation with invalid section")?;
+                    entry.addend = symbol
+                        .address()
+                        .wrapping_sub(section.address())
+                        .wrapping_add(entry.addend);
+                }
+                _ => {
+                    return Err(Error("Unsupported relocation target"));
+                }
+            },
             _ => {
                 return Err(Error("Unsupported relocation type"));
             }
