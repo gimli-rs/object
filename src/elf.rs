@@ -7717,6 +7717,12 @@ pub const E_E2K_MACH_2C3: u32 = 23;
 pub const E_E2K_MACH_48C: u32 = 24;
 /// -mtune=elbrus-8v7 code.
 pub const E_E2K_MACH_8V7: u32 = 25;
+/// -mtune=elbrus-maket32c code.
+pub const E_E2K_MACH_MAKET32C: u32 = 26;
+/// -mtune=elbrus-v7d code.
+pub const E_E2K_MACH_V7D: u32 = 27;
+/// -mtune=elbrus-v7p code.
+pub const E_E2K_MACH_V7P: u32 = 28;
 
 names! {
     struct E2k(Base);
