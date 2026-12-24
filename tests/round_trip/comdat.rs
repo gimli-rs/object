@@ -140,6 +140,8 @@ fn elf_x86_64_comdat() {
     let offset = object.append_section_data(section1, &[0, 1, 2, 3], 4);
     let section2 = object.add_subsection(write::StandardSection::Data, b"s1");
     object.append_section_data(section2, &[0, 1, 2, 3], 4);
+    let section3 = object.add_subsection(write::StandardSection::ReadOnlyData, b"s3");
+    object.append_section_data(section3, &[4, 5, 6, 7], 4);
 
     let symbol = object.add_symbol(write::Symbol {
         name: b"s1".to_vec(),
@@ -179,6 +181,13 @@ fn elf_x86_64_comdat() {
     assert_eq!(section1.kind(), SectionKind::Text);
     assert_eq!(section1.address(), 0);
     assert_eq!(section1.size(), 4);
+    assert_eq!(
+        section1.flags(),
+        object::SectionFlags::Elf {
+            sh_type: object::elf::SHT_PROGBITS,
+            sh_flags: object::elf::SHF_ALLOC | object::elf::SHF_EXECINSTR | object::elf::SHF_GROUP,
+        }
+    );
 
     let section2 = sections.next().unwrap();
     println!("{:?}", section2);
@@ -187,6 +196,24 @@ fn elf_x86_64_comdat() {
     assert_eq!(section2.kind(), SectionKind::Data);
     assert_eq!(section2.address(), 0);
     assert_eq!(section2.size(), 4);
+    assert_eq!(
+        section2.flags(),
+        object::SectionFlags::Elf {
+            sh_type: object::elf::SHT_PROGBITS,
+            sh_flags: object::elf::SHF_ALLOC | object::elf::SHF_WRITE | object::elf::SHF_GROUP,
+        }
+    );
+
+    let section3 = sections.next().unwrap();
+    println!("{:?}", section3);
+    assert_eq!(section3.name(), Ok(".rodata.s3"));
+    assert_eq!(
+        section3.flags(),
+        object::SectionFlags::Elf {
+            sh_type: object::elf::SHT_PROGBITS,
+            sh_flags: object::elf::SHF_ALLOC,
+        }
+    );
 
     let mut symbols = object.symbols();
 
@@ -218,4 +245,46 @@ fn elf_x86_64_comdat() {
     assert_eq!(comdat_sections.next(), Some(section1_index));
     assert_eq!(comdat_sections.next(), Some(section2_index));
     assert_eq!(comdat_sections.next(), None);
+}
+
+#[test]
+fn elf_x86_64_comdat_preserves_custom_flags() {
+    let mut object =
+        write::Object::new(BinaryFormat::Elf, Architecture::X86_64, Endianness::Little);
+
+    let section = object.add_subsection(write::StandardSection::Data, b"custom");
+    object.append_section_data(section, &[1, 2, 3, 4], 4);
+    let custom_flags = object::elf::SHF_ALLOC | object::elf::SHF_WRITE | object::elf::SHF_MERGE;
+    object.section_mut(section).flags = object::SectionFlags::Elf {
+        sh_type: object::elf::SHT_PROGBITS,
+        sh_flags: custom_flags,
+    };
+
+    let symbol = object.add_symbol(write::Symbol {
+        name: b"custom".to_vec(),
+        value: 0,
+        size: 4,
+        kind: SymbolKind::Data,
+        scope: SymbolScope::Linkage,
+        weak: false,
+        section: write::SymbolSection::Section(section),
+        flags: SymbolFlags::None,
+    });
+
+    object.add_comdat(write::Comdat {
+        kind: ComdatKind::Any,
+        symbol,
+        sections: vec![section],
+    });
+
+    let bytes = object.write().unwrap();
+    let object = read::File::parse(&*bytes).unwrap();
+    let read_section = object.section_by_name(".data.custom").unwrap();
+    assert_eq!(
+        read_section.flags(),
+        object::SectionFlags::Elf {
+            sh_type: object::elf::SHT_PROGBITS,
+            sh_flags: custom_flags | object::elf::SHF_GROUP,
+        }
+    );
 }

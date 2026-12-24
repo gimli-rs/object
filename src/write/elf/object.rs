@@ -20,6 +20,7 @@ struct SectionOffsets {
     str_id: StringId,
     reloc_offset: u64,
     reloc_str_id: Option<StringId>,
+    in_comdat: bool,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -667,7 +668,13 @@ impl<'a> Object<'a> {
                 // Relocation data is reserved later.
                 reloc_offset: 0,
                 reloc_str_id,
+                in_comdat: false,
             });
+        }
+        for comdat in &self.comdats {
+            for section in &comdat.sections {
+                section_offsets[section.0].in_comdat = true;
+            }
         }
 
         // Calculate index of symbols and add symbol strings to strtab.
@@ -888,13 +895,20 @@ impl<'a> Object<'a> {
             );
         }
         for (index, section) in self.sections.iter().enumerate() {
-            let SectionFlags::Elf { sh_type, sh_flags } = self.section_flags(section) else {
+            let SectionFlags::Elf {
+                sh_type,
+                mut sh_flags,
+            } = self.section_flags(section)
+            else {
                 return Err(Error(format!(
                     "unimplemented section `{}` kind {:?}",
                     section.name().unwrap_or(""),
                     section.kind
                 )));
             };
+            if section_offsets[index].in_comdat {
+                sh_flags |= elf::SHF_GROUP;
+            }
             // TODO: not sure if this is correct, maybe user should determine this
             let sh_entsize = match section.kind {
                 SectionKind::ReadOnlyString | SectionKind::OtherString => 1,
