@@ -1036,7 +1036,10 @@ impl<'data> Iterator for CrelIterator<'data> {
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        (self.len(), Some(self.len()))
+        // The count in the header may be invalid. Each relocation is at least one byte,
+        // and an error is returned if there is no more data.
+        let len = self.len().min(self.data.len().saturating_add(1));
+        (len, Some(len))
     }
 }
 
@@ -1063,5 +1066,36 @@ mod tests {
         let offsets =
             RelrIterator::<elf::FileHeader64<_>>::new(LittleEndian, &data).collect::<Vec<_>>();
         assert_eq!(offsets, [0xffff_ffff_ffff_fff8, 0, 8]);
+    }
+
+    // The count in the header is untrusted, and must not be used for the capacity.
+    #[test]
+    fn crel_invalid_count() {
+        // Header with a count of `u64::MAX >> 3`, followed by 8 valid relocations.
+        let mut data = [0; 18];
+        data[..10].copy_from_slice(&[0xf8, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01]);
+
+        let relocations = CrelIterator::new(&data).unwrap();
+        assert_eq!(relocations.size_hint(), (9, Some(9)));
+        let relocations = relocations.collect::<Vec<_>>();
+        assert_eq!(relocations.len(), 9);
+        assert!(relocations[..8].iter().all(|r| r.is_ok()));
+        assert!(relocations[8].is_err());
+    }
+
+    #[test]
+    fn crel_size_hint() {
+        // Header with a count of 2, followed by 2 relocations and trailing data.
+        let data = [2 << 3, 0, 0, 0, 0];
+        let mut relocations = CrelIterator::new(&data).unwrap();
+        for remaining in (0..2).rev() {
+            assert_eq!(
+                relocations.size_hint(),
+                (remaining + 1, Some(remaining + 1))
+            );
+            assert!(relocations.next().unwrap().is_ok());
+        }
+        assert_eq!(relocations.size_hint(), (0, Some(0)));
+        assert!(relocations.next().is_none());
     }
 }
