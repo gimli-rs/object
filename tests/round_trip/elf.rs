@@ -510,3 +510,53 @@ fn xtensa_debug_relocations() {
     assert_eq!(map.relocate(8, 0xffff_ffff), 0x24);
     assert_eq!(map.relocate(12, 0x1234), 0x1234);
 }
+
+#[test]
+fn relative_relocation_section() {
+    fn check<Elf: FileHeader<Endian = Endianness>>(is_64: bool) {
+        let mut buffer = Vec::new();
+        let mut writer = write::elf::Writer::new(Endianness::Little, is_64, &mut buffer);
+        writer.reserve_file_header();
+        writer.reserve_null_section_index();
+        let name = writer.add_section_name(b".relr.dyn");
+        writer.reserve_section_index();
+        writer.reserve_shstrtab_section_index();
+        writer.reserve_shstrtab().unwrap();
+        let size = if is_64 { 8 } else { 4 };
+        let offset = writer.reserve(size, size);
+        writer.reserve_section_headers();
+
+        writer
+            .write_file_header(&write::elf::FileHeader {
+                os_abi: elf::ELFOSABI_NONE,
+                abi_version: 0,
+                e_type: elf::ET_DYN,
+                e_machine: elf::EM_X86_64,
+                e_entry: 0,
+                e_flags: elf::FileFlags(0),
+            })
+            .unwrap();
+        writer.write_shstrtab();
+        writer.write_align(size);
+        writer.write(&0x1000u64.to_le_bytes()[..size as usize]);
+        writer.write_null_section_header();
+        writer.write_relative_relocation_section_header(name, offset, size);
+        writer.write_shstrtab_section_header();
+
+        let header = Elf::parse(&*buffer).unwrap();
+        let endian = header.endian().unwrap();
+        let sections = header.sections(endian, &*buffer).unwrap();
+        let (_, section) = sections.section_by_name(endian, b".relr.dyn").unwrap();
+        assert_eq!(section.sh_type(endian), elf::SHT_RELR);
+        let relocations: Vec<u64> = section
+            .relr(endian, &*buffer)
+            .unwrap()
+            .unwrap()
+            .map(Into::into)
+            .collect();
+        assert_eq!(relocations, [0x1000]);
+    }
+
+    check::<elf::FileHeader32<Endianness>>(false);
+    check::<elf::FileHeader64<Endianness>>(true);
+}
