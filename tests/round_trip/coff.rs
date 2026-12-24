@@ -1,4 +1,4 @@
-use object::read::{Object, ObjectSection};
+use object::read::{Object, ObjectSection, ObjectSymbol};
 use object::{
     Architecture, BinaryFormat, Endianness, RelocationEncoding, RelocationFlags, RelocationKind,
     SymbolFlags, SymbolKind, SymbolScope,
@@ -55,4 +55,31 @@ fn reloc_overflow() {
         i += 1;
     }
     assert_eq!(i, 0x10000);
+}
+
+#[test]
+fn empty_symbol_name() {
+    let mut object =
+        write::Object::new(BinaryFormat::Coff, Architecture::X86_64, Endianness::Little);
+    let text = object.section_id(write::StandardSection::Text);
+    object.append_section_data(text, &[0; 4], 4);
+    for name in [&b""[..], b"a_long_symbol_name"] {
+        object.add_symbol(write::Symbol {
+            name: name.to_vec(),
+            value: 0,
+            size: 0,
+            kind: SymbolKind::Text,
+            scope: SymbolScope::Compilation,
+            weak: false,
+            section: write::SymbolSection::Section(text),
+            flags: SymbolFlags::None,
+        });
+    }
+    let bytes = object.write().unwrap();
+
+    let object = read::File::parse(&*bytes).unwrap();
+    let mut symbols = object.symbols();
+    assert_eq!(symbols.next().unwrap().name(), Ok(""));
+    assert_eq!(symbols.next().unwrap().name(), Ok("a_long_symbol_name"));
+    assert!(symbols.next().is_none());
 }

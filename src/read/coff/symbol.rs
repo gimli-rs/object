@@ -556,6 +556,11 @@ pub trait Symbol: Debug + Pod + read::private::Sealed {
         if name[0] == 0 {
             // If the name starts with 0 then the last 4 bytes are a string table offset.
             let offset = u32::from_le_bytes(name[4..8].try_into().unwrap());
+            if offset == 0 {
+                // The name is all zeros, so this is an empty name. Offset 0 is the length
+                // field of the string table, not a valid string.
+                return Ok(&[]);
+            }
             strings
                 .get(offset)
                 .read_error("Invalid COFF symbol name offset")
