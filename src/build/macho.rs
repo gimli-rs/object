@@ -638,6 +638,7 @@ impl<'data> Builder<'data> {
             offset.reserve(size, 1);
         }
         let sizeofcmds = offset.0 - command_offset;
+        let commands_end = offset.0;
 
         // Reserve segment/section/relocations.
         if self.header.filetype == macho::MH_OBJECT {
@@ -718,6 +719,15 @@ impl<'data> Builder<'data> {
                     match &section.data {
                         SectionData::Data(data) => {
                             out_section.offset = (section.addr - segment.vmaddr) + segment_offset;
+                            // Section addresses are fixed, so the load commands can't
+                            // grow past the start of the first section.
+                            if !data.is_empty() && out_section.offset < commands_end {
+                                return Err(Error::new(format!(
+                                    "Not enough space for load commands: they end at offset \
+                                     {commands_end:#x}, but section data starts at {:#x}",
+                                    out_section.offset
+                                )));
+                            }
                             out_segment.size = (section.addr - segment.vmaddr) + data.len() as u64;
                         }
                         SectionData::UninitializedData(_) => {
