@@ -510,3 +510,48 @@ fn xtensa_debug_relocations() {
     assert_eq!(map.relocate(8, 0xffff_ffff), 0x24);
     assert_eq!(map.relocate(12, 0x1234), 0x1234);
 }
+
+#[test]
+fn string_section_entsize() {
+    let mut object =
+        write::Object::new(BinaryFormat::Elf, Architecture::X86_64, Endianness::Little);
+
+    for (name, kind) in [
+        (&b".debug_str"[..], SectionKind::DebugString),
+        (&b".comment"[..], SectionKind::OtherString),
+        (&b".rodata.str1.1"[..], SectionKind::ReadOnlyString),
+        (&b".debug_info"[..], SectionKind::Debug),
+    ] {
+        let section = object.add_section(Vec::new(), name.to_vec(), kind);
+        object.append_section_data(section, b"hello\0world\0", 1);
+    }
+
+    let bytes = object.write().unwrap();
+    let header = elf::FileHeader64::<Endianness>::parse(&*bytes).unwrap();
+    let sections = header.sections(Endianness::Little, &*bytes).unwrap();
+
+    for (name, expected_flags, expected_entsize) in [
+        (&b".debug_str"[..], elf::SHF_STRINGS | elf::SHF_MERGE, 1),
+        (&b".comment"[..], elf::SHF_STRINGS | elf::SHF_MERGE, 1),
+        (
+            &b".rodata.str1.1"[..],
+            elf::SHF_ALLOC | elf::SHF_STRINGS | elf::SHF_MERGE,
+            1,
+        ),
+        (&b".debug_info"[..], elf::SectionFlags(0), 0),
+    ] {
+        let (_, section) = sections.section_by_name(Endianness::Little, name).unwrap();
+        assert_eq!(
+            section.sh_flags(Endianness::Little),
+            expected_flags,
+            "unexpected sh_flags for {}",
+            String::from_utf8_lossy(name)
+        );
+        assert_eq!(
+            section.sh_entsize(Endianness::Little),
+            expected_entsize,
+            "unexpected sh_entsize for {}",
+            String::from_utf8_lossy(name)
+        );
+    }
+}

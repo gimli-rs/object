@@ -897,7 +897,9 @@ impl<'a> Object<'a> {
             };
             // TODO: not sure if this is correct, maybe user should determine this
             let sh_entsize = match section.kind {
-                SectionKind::ReadOnlyString | SectionKind::OtherString => 1,
+                SectionKind::ReadOnlyString
+                | SectionKind::OtherString
+                | SectionKind::DebugString => 1,
                 _ => 0,
             };
             writer.write_section_header(&SectionHeader {
