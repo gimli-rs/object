@@ -1,7 +1,10 @@
 use object::read::macho::MachHeader;
 use object::read::{Object, ObjectSection};
 use object::write::WritableBuffer;
-use object::{Architecture, BigEndian, BinaryFormat, Endianness, macho, read, write};
+use object::{
+    Architecture, BigEndian, BinaryFormat, Endian, Endianness, RelocationEncoding, RelocationFlags,
+    RelocationKind, SectionKind, macho, read, write,
+};
 
 // Test that segment size is valid when the first section needs alignment.
 #[test]
@@ -215,4 +218,93 @@ fn code_signature_encoder_code_limit64() {
     assert_eq!(code_directory.header().code_limit.get(BigEndian), u32::MAX);
     assert_eq!(code_directory.code_limit64(), Some(code_limit));
     assert_eq!(code_directory.code_limit(), code_limit);
+}
+
+// The value stored for a relocation against a section must include the section address.
+#[test]
+fn issue_1056_section_relocation_address() {
+    for (arch, endian) in [
+        (Architecture::Aarch64, Endianness::Little),
+        (Architecture::Aarch64_Ilp32, Endianness::Little),
+        (Architecture::Arm, Endianness::Little),
+        (Architecture::I386, Endianness::Little),
+        (Architecture::X86_64, Endianness::Little),
+        (Architecture::PowerPc, Endianness::Big),
+        (Architecture::PowerPc64, Endianness::Big),
+    ] {
+        let mut object = write::Object::new(BinaryFormat::MachO, arch, endian);
+        let text = object.section_id(write::StandardSection::Text);
+        object.append_section_data(text, &[0; 0x1f0], 16);
+        let rodata = object.section_id(write::StandardSection::ReadOnlyData);
+        object.append_section_data(rodata, &[0; 16], 16);
+        let debug = object.add_section(
+            b"__DWARF".to_vec(),
+            b"__debug_abbrev".to_vec(),
+            SectionKind::Debug,
+        );
+        object.append_section_data(debug, &[0; 16], 1);
+        let data = object.section_id(write::StandardSection::Data);
+        object.append_section_data(data, &[0; 24], 8);
+
+        let rodata_symbol = object.section_symbol(rodata);
+        let debug_symbol = object.section_symbol(debug);
+        let absolute = RelocationFlags::Generic {
+            kind: RelocationKind::Absolute,
+            encoding: RelocationEncoding::Generic,
+            size: 32,
+        };
+        // The second addend causes a carry when the section address is added.
+        for (offset, symbol, addend) in [
+            (0, rodata_symbol, 4),
+            (4, rodata_symbol, 0xff),
+            (8, rodata_symbol, -4),
+            (12, debug_symbol, 4),
+        ] {
+            let relocation = write::Relocation {
+                offset,
+                symbol,
+                addend,
+                flags: absolute,
+            };
+            object.add_relocation(data, relocation).unwrap();
+        }
+        if arch == Architecture::X86_64 {
+            let relocation = write::Relocation {
+                offset: 16,
+                symbol: rodata_symbol,
+                addend: 0,
+                flags: RelocationFlags::Generic {
+                    kind: RelocationKind::Relative,
+                    encoding: RelocationEncoding::X86RipRelative,
+                    size: 32,
+                },
+            };
+            object.add_relocation(data, relocation).unwrap();
+        }
+
+        let bytes = &*object.write().unwrap();
+        let object = read::File::parse(bytes).unwrap();
+        let rodata = object.section_by_name("__const").unwrap();
+        assert_eq!(rodata.address(), 0x1f0);
+        let data = object.section_by_name("__data").unwrap();
+        let value = |offset: usize| {
+            let bytes = data.data().unwrap()[offset..][..4].try_into().unwrap();
+            endian.read_u32(bytes)
+        };
+        assert_eq!(value(0), 0x1f4);
+        assert_eq!(value(4), 0x2ef);
+        assert_eq!(value(8), 0x1ec);
+        // References to DWARF sections are section offsets.
+        assert_eq!(value(12), 4);
+
+        if arch == Architecture::X86_64 {
+            let pc = data.address() + 16 + 4;
+            assert_eq!(value(16), 0x1f4u32.wrapping_sub(pc as u32));
+        } else if endian == Endianness::Little {
+            // Section indices aren't written correctly for big endian yet.
+            let map = data.relocation_map().unwrap();
+            assert_eq!(map.relocate(0, value(0).into()) as u32, 0x1f4);
+            assert_eq!(map.relocate(12, value(12).into()), 4);
+        }
+    }
 }

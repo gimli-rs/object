@@ -2,8 +2,9 @@ use std::collections::HashMap;
 use std::process;
 
 use object::{
-    Object, ObjectComdat, ObjectKind, ObjectSection, ObjectSymbol, RelocationTarget, SectionKind,
-    SymbolFlags, SymbolKind, SymbolSection, write,
+    Architecture, BinaryFormat, Endian, Object, ObjectComdat, ObjectKind, ObjectSection,
+    ObjectSymbol, Relocation, RelocationFlags, RelocationTarget, SectionIndex, SectionKind,
+    SymbolFlags, SymbolKind, SymbolSection, macho, write,
 };
 
 /// An example of how to use the read and write APIs of the `object` crate
@@ -157,6 +158,16 @@ pub fn copy(in_data: &[u8]) -> Vec<u8> {
             let symbol = match in_relocation.target() {
                 RelocationTarget::Symbol(symbol) => *out_symbols.get(&symbol).unwrap(),
                 RelocationTarget::Section(section) => {
+                    if in_object.format() == BinaryFormat::MachO {
+                        macho_remove_section_address(
+                            &in_object,
+                            &in_section,
+                            offset,
+                            &in_relocation,
+                            section,
+                            out_object.section_mut(out_section).data_mut(),
+                        );
+                    }
                     out_object.section_symbol(*out_sections.get(&section).unwrap())
                 }
                 _ => panic!("unknown relocation target for {:?}", in_relocation),
@@ -202,4 +213,54 @@ pub fn copy(in_data: &[u8]) -> Vec<u8> {
     }
 
     out_object.write().unwrap()
+}
+
+/// Convert the value stored for a Mach-O relocation against a section to an addend.
+///
+/// The stored value is relative to the addresses in the input file. The writer adds
+/// the addresses in the output file, so remove the input addresses here.
+fn macho_remove_section_address(
+    in_object: &object::File<'_>,
+    in_section: &object::Section<'_, '_>,
+    offset: u64,
+    relocation: &Relocation,
+    target: SectionIndex,
+    data: &mut [u8],
+) {
+    let target = in_object.section_by_index(target).unwrap();
+    if target.kind() == SectionKind::Debug {
+        // The stored value is a section offset.
+        return;
+    }
+    let RelocationFlags::MachO {
+        r_type,
+        r_pcrel,
+        r_length,
+    } = relocation.flags()
+    else {
+        return;
+    };
+    let mut address = target.address();
+    match (in_object.architecture(), r_pcrel) {
+        (Architecture::I386 | Architecture::X86_64, true) => {
+            address = address.wrapping_sub(in_section.address() + offset + (1 << r_length));
+        }
+        (_, false) if r_type == macho::GENERIC_RELOC_VANILLA => {}
+        _ => return,
+    }
+    let endian = in_object.endianness();
+    let place = &mut data[offset as usize..];
+    match r_length {
+        2 => {
+            let place = place.first_chunk_mut::<4>().unwrap();
+            let value = endian.read_u32(*place);
+            *place = endian.write_u32(value.wrapping_sub(address as u32));
+        }
+        3 => {
+            let place = place.first_chunk_mut::<8>().unwrap();
+            let value = endian.read_u64(*place);
+            *place = endian.write_u64(value.wrapping_sub(address));
+        }
+        _ => panic!("unsupported relocation length for {:?}", relocation),
+    }
 }

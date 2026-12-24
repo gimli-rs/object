@@ -1,3 +1,5 @@
+use alloc::borrow::Cow;
+
 use crate::macho;
 use crate::write::macho::encoder::*;
 use crate::write::string::*;
@@ -438,6 +440,85 @@ impl<'a> Object<'a> {
         }
     }
 
+    /// Return the section data with addresses added for relocations against sections.
+    ///
+    /// The value stored at the place of a relocation with `r_extern == 0` is relative to the
+    /// addresses in the object file, instead of being only an addend. These addresses
+    /// aren't known until all sections have been laid out.
+    fn macho_section_data(
+        &self,
+        index: usize,
+        section_offsets: &[SectionOffsets],
+    ) -> Result<Cow<'_, [u8]>> {
+        let section = &self.sections[index];
+        let mut data = Cow::Borrowed(&*section.data);
+        for reloc in &section.relocations {
+            let symbol = &self.symbols[reloc.symbol.0];
+            if symbol.kind != SymbolKind::Section {
+                continue;
+            }
+            let target = symbol.section.id().unwrap().0;
+            // DWARF parsers expect references to DWARF sections to be section offsets,
+            // and don't apply these relocations.
+            if matches!(
+                self.sections[target].kind,
+                SectionKind::Debug | SectionKind::DebugString
+            ) {
+                continue;
+            }
+            let RelocationFlags::MachO {
+                r_type,
+                r_pcrel,
+                r_length,
+            } = reloc.flags
+            else {
+                return Err(Error("invalid relocation flags".into()));
+            };
+            let mut address = section_offsets[target].address;
+            match (self.architecture, r_pcrel) {
+                (Architecture::I386 | Architecture::X86_64, true) => {
+                    // The PC is the end of the relocated field.
+                    let pc = section_offsets[index]
+                        .address
+                        .wrapping_add(reloc.offset)
+                        .wrapping_add(1 << r_length);
+                    address = address.wrapping_sub(pc);
+                }
+                // This is the same value for all architectures.
+                (_, false) if r_type == macho::GENERIC_RELOC_VANILLA => {}
+                // The addend isn't a plain integer in the section data.
+                _ => continue,
+            }
+            if address == 0 {
+                continue;
+            }
+            let size = 1 << r_length;
+            let len = data.len();
+            let bytes = usize::try_from(reloc.offset)
+                .ok()
+                .and_then(|offset| data.to_mut().get_mut(offset..)?.get_mut(..size))
+                .ok_or_else(|| {
+                    Error(format!(
+                        "invalid relocation offset {}+{} (max {})",
+                        reloc.offset, size, len
+                    ))
+                })?;
+            // Add with carry, starting with the least significant byte.
+            let mut carry = address;
+            let mut add = |byte: &mut u8| {
+                let sum = u64::from(*byte) + (carry & 0xff);
+                *byte = sum as u8;
+                carry = (carry >> 8) + (sum >> 8);
+            };
+            if self.endian.is_little_endian() {
+                bytes.iter_mut().for_each(&mut add);
+            } else {
+                bytes.iter_mut().rev().for_each(&mut add);
+            }
+        }
+        Ok(data)
+    }
+
     pub(crate) fn macho_write(&self, buffer: &mut dyn WritableBuffer) -> Result<()> {
         struct Offset(u64);
         impl Offset {
@@ -757,7 +838,7 @@ impl<'a> Object<'a> {
         for (index, section) in self.sections.iter().enumerate() {
             if !section.is_bss() {
                 buffer.resize(section_offsets[index].offset);
-                buffer.write_bytes(&section.data);
+                buffer.write_bytes(&self.macho_section_data(index, &section_offsets)?);
             }
         }
         debug_assert_eq!(segment_file_offset + segment_file_size, buffer.count());

@@ -1239,9 +1239,14 @@ impl RelocationMap {
                     let section = file
                         .section_by_index(section_idx)
                         .read_error("Relocation with invalid section")?;
+                    // For Mach-O, the implicit addend already includes the section address.
+                    #[cfg(feature = "macho")]
+                    let has_address = matches!(relocation.flags(), RelocationFlags::MachO { .. });
+                    #[cfg(not(feature = "macho"))]
+                    let has_address = false;
                     // DWARF parsers expect references to DWARF sections to be section offsets,
                     // not addresses. Addresses are useful for everything else.
-                    if section.kind() != SectionKind::Debug {
+                    if section.kind() != SectionKind::Debug && !has_address {
                         entry.addend = section.address().wrapping_add(entry.addend);
                     }
                 }
