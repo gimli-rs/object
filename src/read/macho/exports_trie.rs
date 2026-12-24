@@ -153,8 +153,13 @@ impl<'data> NodeIterator<'data> {
         let export_data = if terminal_size == 0 {
             None
         } else {
+            // Check the size as a u64 before converting, so that on 32-bit
+            // targets a large value is not truncated into a small valid one.
+            let terminal_size = usize::try_from(terminal_size)
+                .ok()
+                .read_error("Exports trie terminal size exceeds bounds")?;
             let (flags, export_data) = ExportData::parse(
-                data.read_bytes(terminal_size as usize)
+                data.read_bytes(terminal_size)
                     .read_error("Exports trie terminal size exceeds bounds")?,
             )?;
             Some(ExportSymbol {
@@ -332,6 +337,21 @@ mod tests {
         };
 
         assert!(exports.next().unwrap().is_none());
+    }
+
+    #[test]
+    fn terminal_size_exceeds_usize_is_error() {
+        let data = [
+            // Root node at offset 0.
+            // terminal_size = 2^32 + 2 as uleb128. On 32-bit targets this
+            // truncates to 2, which would parse the bytes below as a valid
+            // export, so it must be rejected instead.
+            0x82, 0x80, 0x80, 0x80, 0x10, 0x00, // flags
+            0x10, // address
+            0x00, // children_count
+        ];
+        let mut exports = ExportsTrieIterator::new(&data);
+        assert!(exports.next().is_err());
     }
 
     #[test]
