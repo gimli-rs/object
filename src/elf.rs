@@ -2914,6 +2914,8 @@ newtype_constant_names!(NAMES_GNU_PROPERTY: GnuPropertyType(u32) = {
     GNU_PROPERTY_STACK_SIZE = 1,
     /// No copy relocation on protected data symbol.
     GNU_PROPERTY_NO_COPY_ON_PROTECTED = 2,
+    /// The loader should seal the `PT_LOAD` segments after relocation. Has no data.
+    GNU_PROPERTY_MEMORY_SEAL = 3,
     /// The needed properties by the object file.  */
     GNU_PROPERTY_1_NEEDED = GNU_PROPERTY_UINT32_OR_LO,
 });
